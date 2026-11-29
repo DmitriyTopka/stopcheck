@@ -1,6 +1,6 @@
 {
-  "time": "2026-11-28T15:39:44Z",
-  "block": 62252479,
+  "time": "2026-11-29T15:40:51Z",
+  "block": 63116882,
   "pendingStops": 507,
   "accountsWithPendingStops": 260,
   "accountsScanned": 260,
@@ -13,8 +13,8 @@
   "orphanStops": 383,
   "waitingStops": 2,
   "sttHeldByStops": 76.05,
-  "sttToClaim": 9.07,
-  "accountsWithSttToClaim": 66,
+  "sttToClaim": 9.22,
+  "accountsWithSttToClaim": 67,
   "stopsCreated7d": 12,
   "fixedSizeStops7d": 1
 }
