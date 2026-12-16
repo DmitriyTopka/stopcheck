@@ -230,9 +230,9 @@ NETWORK=mainnet npm run check -- 0xYourAddress                 # read-only, as o
 NETWORK=mainnet OWNER_ADDRESS=0xYourAccount npm run keeper    # dry run: logs what it would close, no key needed
 ```
 
-A live mainnet close needs three things set on purpose: `DRY_RUN=false`, `MAINNET_CONFIRM=yes` (perp-core refuses otherwise) and a linked bot key with some SOMI for gas. Every close is capped by `KEEPER_MAX_CLOSE_USDSO` (default 50), in dry runs too, and the gas cap counts SOMI on mainnet. The keeper also refuses to start if perp-core and StopCheck name different chains.
+A live mainnet close needs three things set on purpose: `DRY_RUN=false`, `MAINNET_CONFIRM=yes` (perp-core refuses otherwise) and a linked bot key with some SOMI for gas. Every close is capped by `KEEPER_MAX_CLOSE_USDSO` (default 50), in dry runs too, and the gas cap counts SOMI on mainnet. Each close names the side it was decided for, so it never cuts a position opened the other way since. The keeper refuses to start if the RPC, perp-core and StopCheck do not agree on the chain, and skips a close when the pool says the bot is not linked. Do not trade the account by hand while the keeper is closing it.
 
-`npm test` runs the offline tests, `npm run smoke` reads both networks and sends nothing. The keeper is tested against perp-core from the bot kit's main branch at commit `29d62f1` (8 Dec 2026). The page at the top of this README still reads the testnet.
+`npm test` runs the offline tests, including the keeper cycle against a stand-in chain; it needs the bot kit linked as in [Gap keeper](#gap-keeper). `npm run smoke` reads both networks and sends nothing. `NETWORK=mainnet npm run owners -- <bot> <account>` tells whether Link a bot worked for that account. The keeper is tested against perp-core from the bot kit's main branch at commit `29d62f1` (8 Dec 2026). The page at the top of this README still reads the testnet.
 
 ## Who it is for
 
