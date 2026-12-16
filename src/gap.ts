@@ -17,6 +17,12 @@ export interface Gap {
   trigger: number;
   /** Ids of the stop-loss legs, to tell a fired stop from a cancelled one. */
   slIds: string[];
+  /**
+   * Set after a close that filled only part of the gap: the most the position
+   * may hold now. A bigger position is a new trade, not the rest of this one,
+   * and is never closed on this gap's account.
+   */
+  ceiling?: number;
 }
 
 export function gapOf(p: PositionCheck): Gap | undefined {
@@ -121,6 +127,11 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
 
   for (const g of known.values()) {
     const p = open.get(g.symbol)!;
+    if (g.ceiling !== undefined && (p.side !== g.side || p.size > g.ceiling * (1 + 1e-9))) {
+      log(`${g.symbol}: the position changed since the last close (${p.side} ${p.size}), dropping the old gap`);
+      known.delete(g.symbol);
+      continue;
+    }
     const market = await d.market(ctx.exchange, g.symbol, { reload: true });
     const mark = await d.mark(ctx.exchange, market);
     if (mark === undefined) {
@@ -226,11 +237,13 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
     // send: what is still uncovered is kept, and the next cycle (after the
     // cooldown) reads the position again and closes the rest. A stop still armed
     // that now covers the whole position clears it through gapOf above.
+    // Nothing filled: as before, the gap is not carried on blind; the next read
+    // finds it again if the stop is still armed.
     const left = g.uncovered - filled;
     const minQty = Number(BigInt(market.info.minQuantity ?? 0)) / 10 ** market.info.baseDecimals;
-    if (left <= 0 || left < minQty) known.delete(g.symbol);
+    if (filled <= 0 || left <= 0 || left < minQty) known.delete(g.symbol);
     else {
-      known.set(g.symbol, { ...g, uncovered: left });
+      known.set(g.symbol, { ...g, uncovered: left, ceiling: Math.max(0, liveSize - filled) });
       log(`${g.symbol}: ${left.toPrecision(6)} still uncovered after this close, checking again after the cooldown`);
     }
   }

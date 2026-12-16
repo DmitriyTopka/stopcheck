@@ -64,7 +64,7 @@ async function main(): Promise<void> {
   // perp-core reads NETWORK too; both must name the same chain, or the keeper
   // would read one network and send on another. The RPC itself is asked as well.
   const rpcChain = await rpcChainId(n.rpc);
-  if (rpcChain !== n.chainId) throw new Error(`the RPC ${n.rpc} is on chain ${rpcChain}, not ${n.chainId} (${n.label}).`);
+  if (rpcChain !== n.chainId) throw new Error(`the RPC ${new URL(n.rpc).host} is on chain ${rpcChain}, not ${n.chainId} (${n.label}).`);
   const key = (process.env.PRIVATE_KEY ?? "").trim();
   const dryRunEnv = (process.env.DRY_RUN ?? "").trim().toLowerCase();
   const wantLive = dryRunEnv === "false" || dryRunEnv === "0";

@@ -95,3 +95,19 @@ test("a dry run never closes, and nothing happens before the stop is crossed", a
   await gapStep({ ctx, owner: OWNER, state: newOwnerState(), live: true, cooldownMs: 0, log: quiet, deps });
   assert.equal(c.closes.length, 0);
 });
+
+test("after a short close, a position that grew is a new trade and is not closed", async () => {
+  const { c, ctx, deps } = chain();
+  const state = newOwnerState();
+  c.atClose = 2;
+  await gapStep({ ctx, owner: OWNER, state, live: true, cooldownMs: 0, log: quiet, deps });
+  assert.equal(c.closes.length, 1);
+  // The stop fired, then the trader opened a bigger long by hand.
+  c.atClose = undefined;
+  c.position = pos(10, null);
+  c.live = 10;
+  c.fired = true;
+  await gapStep({ ctx, owner: OWNER, state, live: true, cooldownMs: 0, log: quiet, deps });
+  assert.equal(c.closes.length, 1, "no close on the new position");
+  assert.equal(state.known.has("BTC-PERP"), false);
+});
