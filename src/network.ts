@@ -77,8 +77,8 @@ function fromEnvironment(): string | undefined {
 let current: NetworkPreset | undefined;
 
 /**
- * The preset for this run, read once. KEEPER_RPC, REACTIVITY_WS and INDEXER_URL
- * override the endpoints, as before.
+ * The preset for this run, read once. KEEPER_RPC (or perp-core's RPC_URL),
+ * REACTIVITY_WS and INDEXER_URL override the endpoints, as before.
  */
 export function net(): NetworkPreset {
   if (current) return current;
@@ -86,7 +86,7 @@ export function net(): NetworkPreset {
   const env = (globalThis as any).process?.env ?? {};
   current = {
     ...base,
-    rpc: env.KEEPER_RPC || base.rpc,
+    rpc: env.KEEPER_RPC || env.RPC_URL || base.rpc,
     ws: env.REACTIVITY_WS || base.ws,
     indexer: env.INDEXER_URL || base.indexer,
   };

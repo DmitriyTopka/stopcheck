@@ -18,6 +18,8 @@
 //
 //   npm run owners                 # list owners linked to the default bot key
 //   npm run owners -- 0xOperator   # any other operator
+//   npm run owners -- 0xOperator 0xAccount   # ask every pool about this one account directly,
+//                                            # without waiting for the indexer or the log window
 
 import { SomniaMarkets } from "@somnia-chain/markets-sdk";
 import { INDEXER, createClient, listAllPerpMarkets } from "./check.js";
@@ -179,6 +181,16 @@ async function cli(): Promise<void> {
   const pools = await perpPools(client);
   const registries = await registriesOf(client, pools);
   console.log(`operator ${operator} | ${pools.length} perp pools | registry ${registries.join(", ")}`);
+  const account = process.argv[3];
+  if (account) {
+    // Direct check for one known account: no indexer, no log window, so a link
+    // made minutes ago (or on a network whose indexer has no link rows) shows.
+    const yes = [];
+    for (const p of pools) if (await canPlaceFor(client, p.pool, account, operator)) yes.push(p.symbol);
+    console.log(`${account}: placeOrderFor granted to ${operator} on ${yes.length}/${pools.length} perp pools${yes.length ? ` (${yes.join(" ")})` : ""}`);
+    if (!yes.length) process.exitCode = 3;
+    return;
+  }
   const finder = new OwnerFinder(client, operator);
   const { owners, fromIndexer, fromLogs } = await finder.find();
   console.log(`candidates: ${fromIndexer} from the indexer, ${fromLogs} from the last ${LOG_CHUNK} blocks of registry logs`);

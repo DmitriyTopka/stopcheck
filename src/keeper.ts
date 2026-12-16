@@ -23,6 +23,8 @@ import { createExchange, envNum, loadEnv, onStop, shutdown, sleep } from "@dream
 import { privateKeyToAccount } from "viem/accounts";
 import { gapStep, newOwnerState } from "./gap.js";
 import { net } from "./network.js";
+import { createClient } from "./check.js";
+import { canPlaceFor } from "./owners.js";
 
 loadEnv();
 const POLL_MS = envNum("KEEPER_POLL_MS", 10_000);
@@ -45,10 +47,24 @@ async function balance(address: string): Promise<number> {
   return Number(BigInt((await res.json()).result)) / 1e18;
 }
 
+async function rpcChainId(url: string): Promise<number> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+  });
+  return Number((await res.json()).result);
+}
+
 async function main(): Promise<void> {
   const n = net();
+  // perp-core sends through RPC_URL; StopCheck reads through KEEPER_RPC. One
+  // setting must not move only half of the keeper to another node.
+  if (process.env.KEEPER_RPC && !process.env.RPC_URL) process.env.RPC_URL = process.env.KEEPER_RPC;
   // perp-core reads NETWORK too; both must name the same chain, or the keeper
-  // would read one network and send on another.
+  // would read one network and send on another. The RPC itself is asked as well.
+  const rpcChain = await rpcChainId(n.rpc);
+  if (rpcChain !== n.chainId) throw new Error(`the RPC ${n.rpc} is on chain ${rpcChain}, not ${n.chainId} (${n.label}).`);
   const key = (process.env.PRIVATE_KEY ?? "").trim();
   const dryRunEnv = (process.env.DRY_RUN ?? "").trim().toLowerCase();
   const wantLive = dryRunEnv === "false" || dryRunEnv === "0";
@@ -62,6 +78,7 @@ async function main(): Promise<void> {
   if (MAX_CLOSE_USDSO <= 0) throw new Error(`KEEPER_MAX_CLOSE_USDSO=${MAX_CLOSE_USDSO} would block every close. Use a positive amount.`);
   const stopped = onStop();
   const state = newOwnerState();
+  const reader = createClient();
 
   const bot = key ? privateKeyToAccount(key as `0x${string}`).address : undefined;
   const startBalance = bot ? await balance(bot) : 0;
@@ -81,8 +98,13 @@ async function main(): Promise<void> {
       live,
       cooldownMs: COOLDOWN_MS,
       maxCloseUsd: MAX_CLOSE_USDSO,
-      beforeSend: async () => {
+      beforeSend: async (symbol, pool) => {
         if (!bot) return "stop";
+        // An unlinked key would only send reverting transactions and burn gas.
+        if (!(await canPlaceFor(reader, pool, owner, bot).catch(() => false))) {
+          console.log(`${symbol}: the pool does not let ${bot} place orders for ${owner}; link the bot (Link a bot, Perps) first. Not sending.`);
+          return "skip";
+        }
         const spent = startBalance - (await balance(bot));
         if (spent >= GAS_CAP) {
           console.log(`gas cap reached: spent ${spent.toFixed(4)} ${n.gas}, stopping`);
