@@ -111,3 +111,20 @@ test("after a short close, a position that grew is a new trade and is not closed
   assert.equal(c.closes.length, 1, "no close on the new position");
   assert.equal(state.known.has("BTC-PERP"), false);
 });
+
+test("a close that filled nothing is tried again, but not on a bigger new position", async () => {
+  const { c, ctx, deps } = chain();
+  const state = newOwnerState();
+  deps.close = async (_a: any, _b: any, _c: any, opts: any) => {
+    c.closes.push({ fraction: opts.fraction, expectSide: opts.expectSide, filled: 0 });
+    return { sent: true, filled: 0n };
+  };
+  await gapStep({ ctx, owner: OWNER, state, live: true, cooldownMs: 0, log: quiet, deps });
+  assert.equal(state.known.get("BTC-PERP")?.uncovered, 2, "the whole gap is kept");
+  assert.equal(state.known.get("BTC-PERP")?.ceiling, 4);
+  c.position = pos(10, null);
+  c.live = 10;
+  c.fired = true;
+  await gapStep({ ctx, owner: OWNER, state, live: true, cooldownMs: 0, log: quiet, deps });
+  assert.equal(c.closes.length, 1);
+});

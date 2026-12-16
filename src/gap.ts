@@ -237,13 +237,13 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
     // send: what is still uncovered is kept, and the next cycle (after the
     // cooldown) reads the position again and closes the rest. A stop still armed
     // that now covers the whole position clears it through gapOf above.
-    // Nothing filled: as before, the gap is not carried on blind; the next read
-    // finds it again if the stop is still armed.
-    const left = g.uncovered - filled;
+    // A close that filled nothing keeps the whole gap (the rest is still open
+    // and unprotected), bounded by the size read right before the close.
+    const left = g.uncovered - Math.max(0, filled);
     const minQty = Number(BigInt(market.info.minQuantity ?? 0)) / 10 ** market.info.baseDecimals;
-    if (filled <= 0 || left <= 0 || left < minQty) known.delete(g.symbol);
+    if (left <= 0 || left < minQty) known.delete(g.symbol);
     else {
-      known.set(g.symbol, { ...g, uncovered: left, ceiling: Math.max(0, liveSize - filled) });
+      known.set(g.symbol, { ...g, uncovered: left, ceiling: Math.max(0, liveSize - Math.max(0, filled)) });
       log(`${g.symbol}: ${left.toPrecision(6)} still uncovered after this close, checking again after the cooldown`);
     }
   }
