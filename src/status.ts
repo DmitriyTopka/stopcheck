@@ -13,12 +13,11 @@
 // our own SDK tests for the feedback reports and are left out.
 
 import { writeFileSync } from "node:fs";
-import { SOMNIA_HIDEKI_TESTNET_ADDRESSES, SomniaMarkets } from "@somnia-chain/markets-sdk";
-import { hidekiTestnet } from "@somnia-chain/markets-sdk/chains";
-import { INDEXER } from "./check.js";
+import { createClient } from "./check.js";
+import { net } from "./network.js";
 import { DEFAULT_BOT, PLACE_ORDER_FOR, confirmOwners, indexerCandidates, perpPools } from "./owners.js";
 
-const EXPLORER = "https://explorer.testnet.somnia.network/tokyo";
+const EXPLORER = net().explorer;
 /** The keeper went live on 22 Oct 2026 at about 19:30 UTC; the first close followed at 19:34:38. */
 const KEEPER_SINCE = "2026-10-22T19:30:00Z";
 const DEMO_OWNER = "0x84326a92162ece92ed257a31073fdd3a6599bf21";
@@ -46,7 +45,7 @@ async function botTransactions(bot: string): Promise<any[]> {
 }
 
 export async function keeperStatus(bot = DEFAULT_BOT): Promise<KeeperStatus> {
-  const client = new SomniaMarkets({ chain: hidekiTestnet, indexerUrl: INDEXER, addresses: SOMNIA_HIDEKI_TESTNET_ADDRESSES });
+  const client = createClient();
   const pools = await perpPools(client);
   const owners = (await confirmOwners(client, await indexerCandidates(bot), bot, pools)).filter((o) => !o.unsure);
   const symbolOf = new Map(pools.map((p) => [p.pool.toLowerCase(), p.symbol]));

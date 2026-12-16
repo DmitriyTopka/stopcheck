@@ -19,13 +19,13 @@
 //   npm run owners                 # list owners linked to the default bot key
 //   npm run owners -- 0xOperator   # any other operator
 
-import { SOMNIA_HIDEKI_TESTNET_ADDRESSES, SomniaMarkets } from "@somnia-chain/markets-sdk";
-import { hidekiTestnet } from "@somnia-chain/markets-sdk/chains";
-import { INDEXER, listAllPerpMarkets } from "./check.js";
+import { SomniaMarkets } from "@somnia-chain/markets-sdk";
+import { INDEXER, createClient, listAllPerpMarkets } from "./check.js";
+import { net } from "./network.js";
 
 export const PLACE_ORDER_FOR = "0x80054449" as const;
 export const DEFAULT_BOT = "0x13f05c8e15cC0d7d3abff02C144fb74778018a55";
-const RPC = process.env.KEEPER_RPC ?? "https://api.hideki2.infra.testnet.somnia.network";
+const RPC = net().rpc;
 /** The RPC refuses eth_getLogs over more than 1000 blocks. */
 const LOG_CHUNK = 1000;
 /** Never scan further back than this on one refresh (about 15 minutes of Hideki blocks). */
@@ -175,7 +175,7 @@ export class OwnerFinder {
 
 async function cli(): Promise<void> {
   const operator = process.argv[2] ?? DEFAULT_BOT;
-  const client = new SomniaMarkets({ chain: hidekiTestnet, indexerUrl: INDEXER, addresses: SOMNIA_HIDEKI_TESTNET_ADDRESSES });
+  const client = createClient();
   const pools = await perpPools(client);
   const registries = await registriesOf(client, pools);
   console.log(`operator ${operator} | ${pools.length} perp pools | registry ${registries.join(", ")}`);
@@ -184,9 +184,9 @@ async function cli(): Promise<void> {
   console.log(`candidates: ${fromIndexer} from the indexer, ${fromLogs} from the last ${LOG_CHUNK} blocks of registry logs`);
   // Cross-check the raw registry slots too, so the answer does not rest on one read.
   const raw = new SomniaMarkets({
-    chain: hidekiTestnet,
+    chain: net().chain,
     indexerUrl: INDEXER,
-    addresses: { ...SOMNIA_HIDEKI_TESTNET_ADDRESSES, operatorPermissionsRegistry: registries[0] as `0x${string}` } as any,
+    addresses: { ...net().addresses, operatorPermissionsRegistry: registries[0] as `0x${string}` } as any,
   });
   for (const o of owners.filter((x) => !x.unsure)) {
     const first = [...o.pools][0] as `0x${string}`;

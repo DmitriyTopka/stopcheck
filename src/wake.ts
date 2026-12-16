@@ -9,9 +9,9 @@
 // Turned on with HUB_REACTIVITY=1.
 
 import { createPublicClient, webSocket } from "viem";
-import { hidekiTestnet } from "@somnia-chain/markets-sdk/chains";
+import { net } from "./network.js";
 
-export const REACTIVITY_WS = process.env.REACTIVITY_WS ?? "wss://api.hideki2.infra.testnet.somnia.network/ws";
+export const REACTIVITY_WS = net().ws;
 
 export interface Wake {
   /** Resolves on the next log that names one of the accounts `owners()` returns. */
@@ -30,7 +30,7 @@ export function startWake(sources: string[], owners: () => string[], log: (line:
   const open = async (): Promise<void> => {
     if (closed) return;
     try {
-      const client = createPublicClient({ chain: hidekiTestnet as any, transport: webSocket(REACTIVITY_WS) });
+      const client = createPublicClient({ chain: net().chain as any, transport: webSocket(REACTIVITY_WS) });
       const sub: any = await (client.transport as any).subscribe({
         params: ["somnia_watch", { address: sources, eth_calls: [] }],
         onData: (d: any) => {

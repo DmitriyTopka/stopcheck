@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createPublicClient, http } from "viem";
-import { hidekiTestnet } from "@somnia-chain/markets-sdk/chains";
+import { net } from "./network.js";
 import { checkAccount, createClient, type Report } from "./check.js";
 
 function print(r: Report): void {
@@ -24,7 +24,7 @@ function print(r: Report): void {
     console.log(`  ${p.symbol} ${p.side} ${p.size} @ ${p.entry} | TP ${(p.tpCovered * 100).toFixed(1)}% SL ${(p.slCovered * 100).toFixed(1)}% | ${legs || "no stops"}`);
   }
   for (const i of r.idle) console.log(`  ${i.symbol} ${i.state}: ${i.legs.length} stop(s), ${i.restingOrders} resting order(s)`);
-  console.log(`  STT held by stops ${r.sttHeld.toFixed(2)}, claimable ${r.sttClaimable.toFixed(2)}`);
+  console.log(`  ${net().gas} held by stops ${r.sttHeld.toFixed(2)}, claimable ${r.sttClaimable.toFixed(2)}`);
   for (const p of r.problems) console.log(`  ! ${p}`);
   if (!r.problems.length) console.log("  ok: nothing to fix");
 }
@@ -165,7 +165,7 @@ async function scan(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const block = await createPublicClient({ chain: hidekiTestnet, transport: http() })
+  const block = await createPublicClient({ chain: net().chain, transport: http(net().rpc) })
     .getBlockNumber()
     .catch(() => null);
   const out: ScanSummary = {

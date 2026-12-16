@@ -11,10 +11,11 @@
 // Everything here is a read. Positions and stop sizes come from the chain; the
 // indexer is only used to find which markets and stop ids to look at.
 
-import { SOMNIA_HIDEKI_TESTNET_ADDRESSES, SomniaMarkets } from "@somnia-chain/markets-sdk";
-import { hidekiTestnet } from "@somnia-chain/markets-sdk/chains";
+import { SomniaMarkets } from "@somnia-chain/markets-sdk";
+import { net } from "./network.js";
 
-export const INDEXER = "https://hideki-dev.smk.somnia.host/v1/graphql";
+/** The markets indexer of the network NETWORK picks (src/network.ts). */
+export const INDEXER = net().indexer;
 
 const TRIGGER_GTE = 0;
 const TRIGGER_LTE = 1;
@@ -80,7 +81,8 @@ export async function listAllPerpMarkets(c: any): Promise<any[]> {
 }
 
 export function createClient(): SomniaMarkets {
-  return new SomniaMarkets({ chain: hidekiTestnet, indexerUrl: INDEXER, addresses: SOMNIA_HIDEKI_TESTNET_ADDRESSES });
+  const n = net();
+  return new SomniaMarkets({ chain: n.chain, indexerUrl: n.indexer, addresses: n.addresses as any });
 }
 
 // Rounded to 10 significant digits so 6975e-1 does not print as 697.5000000000001.
@@ -242,8 +244,8 @@ export async function checkAccount(account: string, client: SomniaMarkets = crea
       const held = legs.reduce((a, l) => a + l.sttHeld, 0);
       report.problems.push(
         n > 0
-          ? `${m.symbol}: ${legs.length} stop(s) wait for a resting order to fill (${held.toFixed(2)} STT held). If you cancel that order, cancel these too.`
-          : `${m.symbol}: ${legs.length} stop(s) with no position and no order (${held.toFixed(2)} STT held). They would close a future position; cancel them.`,
+          ? `${m.symbol}: ${legs.length} stop(s) wait for a resting order to fill (${held.toFixed(2)} ${net().gas} held). If you cancel that order, cancel these too.`
+          : `${m.symbol}: ${legs.length} stop(s) with no position and no order (${held.toFixed(2)} ${net().gas} held). They would close a future position; cancel them.`,
       );
     }
   }
@@ -259,7 +261,7 @@ export async function checkAccount(account: string, client: SomniaMarkets = crea
   );
   report.sttClaimable = report.unclaimed.reduce((a, u) => a + u.stt, 0);
   if (report.sttClaimable > 0) {
-    report.problems.push(`${report.sttClaimable.toFixed(2)} STT of trigger fees is waiting to be claimed (press Claim in the app's Balances tab).`);
+    report.problems.push(`${report.sttClaimable.toFixed(2)} ${net().gas} of trigger fees is waiting to be claimed (press Claim in the app's Balances tab).`);
   }
   return report;
 }
