@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="StopCheck logo: a white shield with a red check mark on a blue circle" width="96" align="right">
+
 # StopCheck for dreamDEX perps
 
 Your take profit and stop loss on dreamDEX may not cover the position you think they cover. StopCheck tells you, for any account, how much of each position a stop loss really protects. A small bot then closes the unprotected part when your stop price is hit.
