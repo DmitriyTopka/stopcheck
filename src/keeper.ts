@@ -6,26 +6,38 @@
 // part of the position, it closes the uncovered rest with a reduce order sent
 // through placeOrderFor (perp-core's closePosition).
 //
-// Needs a dreamdex-bot-kit checkout next to this repo (see README):
-//   PRIVATE_KEY=<linked trading key> OWNER_ADDRESS=<account> NETWORK=hideki \
-//   DRY_RUN=false npx tsx src/keeper.ts
+// Needs a dreamdex-bot-kit checkout next to this repo (see README).
+//
+//   OWNER_ADDRESS=<account> npx tsx src/keeper.ts                      # dry run, no key needed
+//   PRIVATE_KEY=<linked trading key> OWNER_ADDRESS=<account> \
+//     DRY_RUN=false npx tsx src/keeper.ts                              # live, testnet
+//   NETWORK=mainnet ... DRY_RUN=false MAINNET_CONFIRM=yes \
+//     KEEPER_MAX_CLOSE_USDSO=25 npx tsx src/keeper.ts                  # live, Somnia Tokyo mainnet
+//
+// Safe by default: nothing is sent unless DRY_RUN=false, and on mainnet also
+// MAINNET_CONFIRM=yes (perp-core refuses otherwise). Every close is capped in
+// size (KEEPER_MAX_CLOSE_USDSO) and the key's gas spend is capped (KEEPER_GAS_CAP_STT,
+// counted in SOMI on mainnet).
 
 import { createExchange, envNum, loadEnv, onStop, shutdown, sleep } from "@dreamdex-bot-kit/perp-core";
 import { privateKeyToAccount } from "viem/accounts";
 import { gapStep, newOwnerState } from "./gap.js";
+import { net } from "./network.js";
 
 loadEnv();
 const POLL_MS = envNum("KEEPER_POLL_MS", 10_000);
 // After a close, give the chain and the indexer time to show it before acting
 // on the same position again.
 const COOLDOWN_MS = envNum("KEEPER_COOLDOWN_MS", 30_000);
-// Stop for good once the bot key has spent this much STT since start, so a
-// close that keeps failing cannot drain the key.
-const GAS_CAP_STT = envNum("KEEPER_GAS_CAP_STT", 1);
-const RPC = process.env.KEEPER_RPC ?? "https://api.hideki2.infra.testnet.somnia.network";
+// Stop for good once the bot key has spent this much gas since start, so a
+// close that keeps failing cannot drain the key. The name is kept from the
+// testnet days; on mainnet the amount is SOMI.
+const GAS_CAP = envNum("KEEPER_GAS_CAP_STT", 1);
+// The largest single close, in USDso at the mark. A bigger one is logged, not sent.
+const MAX_CLOSE_USDSO = envNum("KEEPER_MAX_CLOSE_USDSO", 50);
 
-async function balanceStt(address: string): Promise<number> {
-  const res = await fetch(RPC, {
+async function balance(address: string): Promise<number> {
+  const res = await fetch(net().rpc, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
@@ -34,16 +46,31 @@ async function balanceStt(address: string): Promise<number> {
 }
 
 async function main(): Promise<void> {
-  const live = process.env.DRY_RUN === "false";
-  const ctx = createExchange({ withSigner: true });
-  const owner = (ctx.config.owner || ctx.exchange.walletAddress) as `0x${string}`;
+  const n = net();
+  // perp-core reads NETWORK too; both must name the same chain, or the keeper
+  // would read one network and send on another.
+  const key = (process.env.PRIVATE_KEY ?? "").trim();
+  const dryRunEnv = (process.env.DRY_RUN ?? "").trim().toLowerCase();
+  const wantLive = dryRunEnv === "false" || dryRunEnv === "0";
+  const ctx = createExchange({ withSigner: wantLive });
+  if (ctx.config.chainId !== n.chainId) {
+    throw new Error(`perp-core is on chain ${ctx.config.chainId}, StopCheck on ${n.chainId}. Update the bot kit checkout (see README).`);
+  }
+  const live = !ctx.config.dryRun;
+  const owner = (ctx.config.owner || (key ? ctx.exchange.walletAddress : undefined)) as `0x${string}` | undefined;
+  if (!owner) throw new Error("Set OWNER_ADDRESS to the account to watch (and PRIVATE_KEY, its linked bot key, to close for it).");
+  if (MAX_CLOSE_USDSO <= 0) throw new Error(`KEEPER_MAX_CLOSE_USDSO=${MAX_CLOSE_USDSO} would block every close. Use a positive amount.`);
   const stopped = onStop();
   const state = newOwnerState();
 
-  const bot = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`).address;
-  const startBalance = await balanceStt(bot);
+  const bot = key ? privateKeyToAccount(key as `0x${string}`).address : undefined;
+  const startBalance = bot ? await balance(bot) : 0;
 
-  console.log(`gap keeper for ${owner} | poll ${POLL_MS / 1000}s | dry-run ${!live} | gas cap ${GAS_CAP_STT} STT from ${startBalance.toFixed(4)}`);
+  console.log(
+    `gap keeper for ${owner} on ${n.label} (chain ${n.chainId}) | poll ${POLL_MS / 1000}s | dry-run ${!live} | ` +
+      `max close ${MAX_CLOSE_USDSO} USDso | ` +
+      (bot ? `gas cap ${GAS_CAP} ${n.gas} from ${startBalance.toFixed(4)} on ${bot}` : "no key loaded, watching only"),
+  );
 
   while (!stopped()) {
     // The per-account cycle lives in gap.ts so the hosted hub runs the same code.
@@ -53,10 +80,12 @@ async function main(): Promise<void> {
       state,
       live,
       cooldownMs: COOLDOWN_MS,
+      maxCloseUsd: MAX_CLOSE_USDSO,
       beforeSend: async () => {
-        const spent = startBalance - (await balanceStt(bot));
-        if (spent >= GAS_CAP_STT) {
-          console.log(`gas cap reached: spent ${spent.toFixed(4)} STT, stopping`);
+        if (!bot) return "stop";
+        const spent = startBalance - (await balance(bot));
+        if (spent >= GAS_CAP) {
+          console.log(`gas cap reached: spent ${spent.toFixed(4)} ${n.gas}, stopping`);
           return "stop";
         }
         return "send";

@@ -24,6 +24,7 @@ import { createClient, listAllPerpMarkets } from "./check.js";
 import { gapStep, newOwnerState, type OwnerState } from "./gap.js";
 import { DEFAULT_BOT, OwnerFinder, canPlaceFor } from "./owners.js";
 import { startWake, type Wake } from "./wake.js";
+import { net } from "./network.js";
 
 loadEnv();
 const POLL_MS = envNum("KEEPER_POLL_MS", 10_000);
@@ -36,6 +37,8 @@ const COOLDOWN_MS = envNum("KEEPER_COOLDOWN_MS", 30_000);
 const OWNER_GAS_CAP_STT = envNum("HUB_OWNER_GAS_CAP_STT", 0.1);
 const GAS_CAP_STT = envNum("KEEPER_GAS_CAP_STT", 1);
 const MAX_OWNERS = envNum("HUB_MAX_OWNERS", 50);
+// The largest single close, in USDso at the mark, for any account. A bigger one is logged, not sent.
+const MAX_CLOSE_USDSO = envNum("KEEPER_MAX_CLOSE_USDSO", 50);
 // Accounts guarded before anyone else and outside the shared budget, so strangers
 // who link the key cannot use up the gas or the slots the demo account needs.
 const PRIORITY = new Set(
@@ -56,7 +59,7 @@ function saveSpend(s: Record<string, number>): void {
   mkdirSync(dirname(SPEND_FILE), { recursive: true });
   writeFileSync(SPEND_FILE, JSON.stringify(s, null, 2));
 }
-const RPC = process.env.KEEPER_RPC ?? "https://api.hideki2.infra.testnet.somnia.network";
+const RPC = net().rpc;
 
 async function balanceStt(address: string): Promise<number> {
   const res = await fetch(RPC, {
@@ -130,7 +133,7 @@ async function main(): Promise<void> {
 
   console.log(
     `gap keeper hub for bot ${bot} | refresh owners ${REFRESH_MS / 1000}s | poll ${POLL_MS / 1000}s | dry-run ${!live} | ` +
-      `gas cap ${OWNER_GAS_CAP_STT} STT per account, ${GAS_CAP_STT} STT total from ${startBalance.toFixed(4)}`,
+      `gas cap ${OWNER_GAS_CAP_STT} ${net().gas} per account, ${GAS_CAP_STT} ${net().gas} total from ${startBalance.toFixed(4)}`,
   );
 
   async function refresh(): Promise<void> {
@@ -208,6 +211,7 @@ async function main(): Promise<void> {
           state: g.state,
           live,
           cooldownMs: COOLDOWN_MS,
+          maxCloseUsd: MAX_CLOSE_USDSO,
           log,
           beforeSend: async (symbol, pool) => {
             if (!(await canPlaceFor(client, pool, g.owner, bot).catch(() => false))) {
@@ -218,13 +222,13 @@ async function main(): Promise<void> {
             const prio = PRIORITY.has(g.owner.toLowerCase());
             const total = sharedSpent();
             if (!prio && total >= GAS_CAP_STT) {
-              if (!capLogged) console.log(`gas cap reached: spent ${total.toFixed(4)} STT on shared accounts, watching only from now on`);
+              if (!capLogged) console.log(`gas cap reached: spent ${total.toFixed(4)} ${net().gas} on shared accounts, watching only from now on`);
               capLogged = true;
               log(`${symbol}: total gas cap reached, not sending`);
               return "skip";
             }
             if (g.spent >= (prio ? PRIORITY_GAS_CAP_STT : OWNER_GAS_CAP_STT)) {
-              log(`${symbol}: account gas cap reached (${g.spent.toFixed(4)} STT), not sending`);
+              log(`${symbol}: account gas cap reached (${g.spent.toFixed(4)} ${net().gas}), not sending`);
               return "skip";
             }
             return "send";
@@ -233,7 +237,7 @@ async function main(): Promise<void> {
             g.spent += Math.max(0, before - (await balanceStt(bot).catch(() => before - 0.02)));
             spend[g.owner.toLowerCase()] = g.spent;
             saveSpend(spend);
-            log(`gas spent on this account so far: ${g.spent.toFixed(4)} STT`);
+            log(`gas spent on this account so far: ${g.spent.toFixed(4)} ${net().gas}`);
           },
         });
       } catch (e: any) {

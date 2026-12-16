@@ -28,6 +28,12 @@ export function gapOf(p: PositionCheck): Gap | undefined {
   return { symbol: p.symbol, side: p.side, uncovered: p.size * (1 - p.slCovered), trigger, slIds: sl.map((l) => l.id) };
 }
 
+/** True when a close of `size` base units at `mark` is worth more USDso than `maxUsd` allows. No cap, no limit. */
+export function overSizeCap(size: number, mark: number, maxUsd: number | undefined): boolean {
+  if (maxUsd === undefined) return false;
+  return !(size * mark <= maxUsd);
+}
+
 /** What the keeper remembers about one account between cycles. */
 export interface OwnerState {
   /**
@@ -59,6 +65,11 @@ export interface StepOptions {
   beforeSend?: (symbol: string, pool: `0x${string}`) => Promise<"send" | "skip" | "stop">;
   /** Told after a live close attempt returned. */
   afterSend?: (symbol: string, sent: boolean) => Promise<void>;
+  /**
+   * The largest close, in USDso at the mark, the keeper may send. A bigger one
+   * is logged and not sent, in dry runs too, so the cap shows before it matters.
+   */
+  maxCloseUsd?: number;
 }
 
 export type StepResult = "ok" | "read-failed" | "stop";
@@ -153,9 +164,19 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
       continue;
     }
     const fraction = Math.min(1, g.uncovered / liveSize);
+    const closeSize = liveSize * fraction;
+    const notional = closeSize * mark;
+    if (overSizeCap(closeSize, mark, o.maxCloseUsd)) {
+      lastAct.set(g.symbol, Date.now());
+      log(
+        `${g.symbol}: the close of ${closeSize.toPrecision(6)} (about ${notional.toFixed(2)} USDso) is over the size cap ` +
+          `of ${o.maxCloseUsd} USDso, not sending. Raise KEEPER_MAX_CLOSE_USDSO to allow it.`,
+      );
+      continue;
+    }
     if (!o.live) {
       lastAct.set(g.symbol, Date.now());
-      log(`[dry-run] would close ${(fraction * 100).toFixed(1)}% of ${g.symbol} (${(p.size * fraction).toPrecision(6)})`);
+      log(`[dry-run] would close ${(fraction * 100).toFixed(1)}% of ${g.symbol} (${closeSize.toPrecision(6)}, about ${notional.toFixed(2)} USDso)`);
       continue;
     }
     const go = o.beforeSend ? await o.beforeSend(g.symbol, market.info.poolAddress) : "send";
