@@ -203,14 +203,14 @@ Same block, both at 13:08:30 UTC. The hosted hub does not watch this account, so
 
 The keeper is hosted. You do not run anything: link our bot key to your account and it is guarded within a minute.
 
-1. In the dreamDEX app open your wallet and choose **Link a bot** (the same step the official bot kit README describes), tick **Perps** and paste `0x13f05c8e15cC0d7d3abff02C144fb74778018a55`.
+1. In the dreamDEX app on the **testnet** open your wallet and choose **Link a bot** (the same step the official bot kit README describes), tick **Perps** and paste `0x13f05c8e15cC0d7d3abff02C144fb74778018a55`.
 2. That is all. Every minute the hosted keeper looks for accounts that linked this key, asks each perp pool whether the link is real (`isOperatorAuthorized`), and from then on checks your positions every 10 seconds. You can watch the result on the [page](https://dmitriytopka.github.io/stopcheck/) with your address.
 
 What it will do: when a position's stop loss covers only part of it and the mark crosses that stop (or the stop fires), it closes the part the stop left open with a reduce order from the bot key. Never more than that part, never more than what is still open.
 
 What it will not do: open positions, add to them, move or cancel your stops, touch a position whose stop already covers all of it, or act on a position with no stop loss at all. The key cannot withdraw: a linked bot only places, cancels and reduces orders for your account, and pays its own gas. If you cancel your stop loss yourself, the keeper leaves that position alone.
 
-Testnet only. This runs on Somnia Tokyo testnet (Hideki) for the dreamDEX bounty. There are no perp markets on mainnet yet.
+Testnet only. The hosted keeper behind this key runs on the Somnia Tokyo testnet (chain 50383, the old Hideki). Linking it on SomniaX mainnet does nothing: no hosted keeper watches mainnet, so do not count on it there. To guard a mainnet account, run your own keeper with `NETWORK=mainnet` (see [Mainnet](#mainnet)).
 
 To stop it, remove the bot in the same Link a bot panel (or call `setOperatorApprovalForPool(pool, 0x13f0...8a55, selectors, false)` on the registry from your wallet). The pool then says no, the keeper drops your account at its next refresh, and before every close it asks the pool again anyway.
 
@@ -219,17 +219,20 @@ To stop it, remove the bot in the same Link a bot panel (or call `setOperatorApp
 The hosted keeper above serves every account that links its key ([`src/hub.ts`](src/hub.ts)). What is left:
 
 - A Telegram or email note to the trader when the keeper closes a gap, with the tx link.
-- Mainnet, as below, once perps launch there.
+- A hosted keeper on mainnet. Today mainnet runs only as a self-run keeper, see [Mainnet](#mainnet).
 
 ## Mainnet
 
-Somnia mainnet has no perp markets yet, and the bot kit refuses `NETWORK=mainnet` for that reason. Nothing in the keeper's logic is testnet-specific: it reads positions and stops from the chain and closes with `placeOrderFor`. When perps go live, three things change:
+SomniaX perps trade on Somnia Tokyo (chain 50321), invite-only as of 16 Dec. StopCheck runs there with `NETWORK=mainnet`, no code change: [`src/network.ts`](src/network.ts) holds both presets, the same names the official bot kit uses since 8 Dec (`testnet` is the Somnia Tokyo testnet, chain 50383, the old Hideki).
 
-1. `src/check.ts` takes the chain, indexer and address preset from `NETWORK` instead of the Hideki constants (lines 14-17 and 73).
-2. The keeper runs on the kit's mainnet branch of perp-core once the kit ships one, with `KEEPER_RPC` pointed at the mainnet RPC. The stop registry address is read from the pool with `getOperatorPermissionsRegistry(pool)`, so no hardcoded address is needed.
-3. The trader links the keeper key with Link a bot on mainnet and puts some SOMI on it for gas. Each testnet run cost the bot 0.0098 STT, and the 1-token gas cap stays.
+```bash
+NETWORK=mainnet npm run check -- 0xYourAddress                 # read-only, as on the testnet
+NETWORK=mainnet OWNER_ADDRESS=0xYourAccount npm run keeper    # dry run: logs what it would close, no key needed
+```
 
-Our plan is to switch the demo keeper to mainnet within the 30 days after perps launch there.
+A live mainnet close needs three things set on purpose: `DRY_RUN=false`, `MAINNET_CONFIRM=yes` (perp-core refuses otherwise) and a linked bot key with some SOMI for gas. Every close is capped by `KEEPER_MAX_CLOSE_USDSO` (default 50), in dry runs too, and the gas cap counts SOMI on mainnet. The keeper also refuses to start if perp-core and StopCheck name different chains.
+
+`npm test` runs the offline tests, `npm run smoke` reads both networks and sends nothing. The keeper is tested against perp-core from the bot kit's main branch at commit `29d62f1` (8 Dec 2026). The page at the top of this README still reads the testnet.
 
 ## Who it is for
 
@@ -247,17 +250,17 @@ npm run check -- --scan 500 --json docs/scan-latest.json --history docs/scan-his
 npm run build:web                  # rebuilds docs/app.js for the page
 ```
 
-Node 20+. Reads go to the public Hideki RPC and indexer; no keys are needed for the check.
+Node 20+. Reads go to the public RPC and indexer of the network `NETWORK` picks (the testnet by default); no keys are needed for the check.
 
 ### Gap keeper
 
-The keeper reuses the official [dreamdex-bot-kit](https://github.com/somnia-chain/dreamdex-bot-kit) (`@dreamdex-bot-kit/perp-core`) for the linked trading key and the reduce order. Clone the kit, run `npm install` there, then link its perp-core into this repo:
+The keeper reuses the official [dreamdex-bot-kit](https://github.com/somnia-chain/dreamdex-bot-kit) (`@dreamdex-bot-kit/perp-core`) for the linked trading key and the reduce order. Clone the kit (main from 8 Dec 2026 or later, which knows Somnia Tokyo mainnet), run `npm install` there, then link its perp-core into this repo:
 
 ```bash
 mkdir -p node_modules/@dreamdex-bot-kit
 ln -s /path/to/dreamdex-bot-kit/packages/perp-core node_modules/@dreamdex-bot-kit/perp-core
-PRIVATE_KEY=0x... OWNER_ADDRESS=0xYourAccount NETWORK=hideki npm run keeper              # dry run, logs only
-PRIVATE_KEY=0x... OWNER_ADDRESS=0xYourAccount NETWORK=hideki DRY_RUN=false npm run keeper
+OWNER_ADDRESS=0xYourAccount npm run keeper                               # dry run, logs only, no key needed
+PRIVATE_KEY=0x... OWNER_ADDRESS=0xYourAccount DRY_RUN=false npm run keeper
 ```
 
 `PRIVATE_KEY` is the bot key you linked in the app with Link a bot (Perps), not your wallet key. Every 10 seconds the keeper re-reads the account. For a position whose stop loss covers only part of it, it remembers the uncovered size and the first stop-loss trigger. When the mark crosses that trigger it re-reads the position and closes the uncovered size, capped at what is still open, so it never closes more than your stop left behind. Code: [`src/keeper.ts`](src/keeper.ts).
@@ -315,7 +318,7 @@ All six tag @DreamDEXSomnia: 1-3 posted on 2026-10-23, 4-5 on 2026-11-05, 6 on 2
 
 ## Known limitations
 
-- Testnet only. There are no perp markets on Somnia mainnet yet; see [Mainnet](#mainnet).
+- The hosted keeper and the page are on the testnet. Mainnet (Somnia Tokyo) runs as a self-run keeper only and has not closed a live position yet; see [Mainnet](#mainnet).
 - The keeper guards only accounts that link its key. Today that is one account, our demo account; the page shows the current count every day ([`src/status.ts`](src/status.ts)).
 - It needs a stop loss to act on. A position with no stop loss, or one whose stop already covers all of it, is left alone.
 - The list of accounts to scan comes from the dreamDEX indexer. Sizes are read from the chain, but an account the indexer has not seen yet is not in the daily numbers.

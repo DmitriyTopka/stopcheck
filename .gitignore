@@ -4,3 +4,4 @@ node_modules/
 logs/
 demo/v2/check/
 state/
+demo/*mainnet*
