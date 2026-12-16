@@ -11,7 +11,7 @@
     "hub": "tsx src/hub.ts",
     "owners": "tsx src/owners.ts",
     "status": "tsx src/status.ts",
-    "test": "tsx --test test/unit.test.ts",
+    "test": "tsx --test test/unit.test.ts test/gapstep.test.ts",
     "smoke": "tsx test/smoke.ts && NETWORK=mainnet tsx test/smoke.ts"
   },
   "dependencies": {

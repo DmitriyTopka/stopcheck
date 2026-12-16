@@ -70,7 +70,24 @@ export interface StepOptions {
    * is logged and not sent, in dry runs too, so the cap shows before it matters.
    */
   maxCloseUsd?: number;
+  /** For tests: stand-ins for the chain reads and the close. Leave unset in production. */
+  deps?: Partial<GapDeps>;
 }
+
+/** What gapStep calls outside itself, so a test can stand in for the chain. */
+export interface GapDeps {
+  read: (owner: `0x${string}`, exchange: any) => Promise<{ positions: PositionCheck[] }>;
+  market: typeof requireMarket;
+  mark: typeof liveMark;
+  close: typeof closePosition;
+}
+
+const realDeps: GapDeps = {
+  read: (owner, exchange) => checkAccount(owner, exchange),
+  market: requireMarket,
+  mark: liveMark,
+  close: closePosition,
+};
 
 export type StepResult = "ok" | "read-failed" | "stop";
 
@@ -82,12 +99,13 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
   const log = o.log ?? ((line: string) => console.log(line));
   const { ctx, owner } = o;
   const { known, lastAct } = o.state;
+  const d: GapDeps = { ...realDeps, ...o.deps };
 
   let report;
   try {
-    // perp-core brings its own copy of the markets SDK (0.31), check.ts is typed
-    // against ours (0.32.1). The reads checkAccount makes exist in both.
-    report = await checkAccount(owner, ctx.exchange as unknown as Parameters<typeof checkAccount>[1]);
+    // perp-core brings its own copy of the markets SDK (0.34), check.ts is typed
+    // against ours (0.35). The reads checkAccount makes exist in both.
+    report = await d.read(owner, ctx.exchange);
   } catch (e: any) {
     log(`read failed, retrying: ${String(e?.message ?? e).slice(0, 160)}`);
     return "read-failed";
@@ -103,8 +121,8 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
 
   for (const g of known.values()) {
     const p = open.get(g.symbol)!;
-    const market = await requireMarket(ctx.exchange, g.symbol, { reload: true });
-    const mark = await liveMark(ctx.exchange, market);
+    const market = await d.market(ctx.exchange, g.symbol, { reload: true });
+    const mark = await d.mark(ctx.exchange, market);
     if (mark === undefined) {
       log(`${g.symbol}: mark unavailable, holding`);
       continue;
@@ -186,16 +204,35 @@ export async function gapStep(o: StepOptions): Promise<StepResult> {
     // afterSend runs even when the close throws, so gas spent on a failed send is
     // still charged to this account.
     let sent = false;
+    let filled = 0;
     lastAct.set(g.symbol, Date.now());
     try {
-      const res = await closePosition(ctx, market, owner, { fraction, label: "gap keeper" });
+      // expectSide: a close decided for this long is never sent into a short that
+      // took its place since the read (and the mirror).
+      const res = await d.close(ctx, market, owner, { fraction, label: "gap keeper", expectSide: g.side });
       sent = res.sent;
-      log(`${g.symbol}: gap close sent=${res.sent} filled=${res.filled}`);
+      filled = Number(res.filled ?? 0n) / 10 ** market.info.baseDecimals;
+      log(`${g.symbol}: gap close sent=${res.sent} filled=${filled}`);
     } finally {
       await o.afterSend?.(g.symbol, sent);
     }
-    if (sent) known.delete(g.symbol);
-    else lastAct.delete(g.symbol);
+    if (!sent) {
+      lastAct.delete(g.symbol);
+      continue;
+    }
+    // closePosition sizes the close from its own read. If the account's stop
+    // fired between our read and that one, the fraction applies to the smaller
+    // remainder and the close falls short. So the gap is not forgotten after a
+    // send: what is still uncovered is kept, and the next cycle (after the
+    // cooldown) reads the position again and closes the rest. A stop still armed
+    // that now covers the whole position clears it through gapOf above.
+    const left = g.uncovered - filled;
+    const minQty = Number(BigInt(market.info.minQuantity ?? 0)) / 10 ** market.info.baseDecimals;
+    if (left <= 0 || left < minQty) known.delete(g.symbol);
+    else {
+      known.set(g.symbol, { ...g, uncovered: left });
+      log(`${g.symbol}: ${left.toPrecision(6)} still uncovered after this close, checking again after the cooldown`);
+    }
   }
 
   if (!known.size) log(`nothing uncovered (${report.positions.length} position(s))`);
