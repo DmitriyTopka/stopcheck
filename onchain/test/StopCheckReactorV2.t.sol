@@ -254,20 +254,62 @@ contract StopCheckReactorV2Test is Test {
     }
 
     function test_theAdminCannotTakeDepositsOrTheSubscriptionReserve() public {
-        // balance 33 (admin) + 1 (Alice); while a market is watched 32 stay for subscriptions
+        // balance 33 (admin) + 1 (Alice); while a market is watched gasFloor() stays:
+        // 1 deposit + 32 reserve + 1 gas buffer = all 34
+        assertEq(reactor.gasFloor(), 34 ether);
+        vm.expectRevert(StopCheckReactorV2.TooMuch.selector);
+        reactor.withdraw(1);
+        vm.deal(address(reactor), 35 ether);
         vm.expectRevert(StopCheckReactorV2.TooMuch.selector);
         reactor.withdraw(1 ether + 1);
         reactor.withdraw(1 ether);
-        assertEq(address(reactor).balance, 33 ether);
-        // after unwatch the reserve is free, the deposit still is not
+        assertEq(address(reactor).balance, 34 ether);
+        // after unwatch only the deposit stays
         reactor.unwatch(REGISTRY);
         vm.expectRevert(StopCheckReactorV2.TooMuch.selector);
-        reactor.withdraw(32 ether + 1);
-        reactor.withdraw(32 ether);
+        reactor.withdraw(33 ether + 1);
+        reactor.withdraw(33 ether);
         uint256 before = ALICE.balance;
         vm.prank(ALICE);
         reactor.unregister();
         assertEq(ALICE.balance, before + 1 ether);
+    }
+
+    function test_whenGasRunsLowTheMarketStopsBeforeDeposits() public {
+        bank.set(ALICE, address(pool), 2e18);
+        // callbacks for strangers' stops ate the admin's part: 33.5 < floor 34
+        vm.deal(address(reactor), 33.5 ether);
+        vm.expectEmit(true, false, false, true, address(reactor));
+        emit StopCheckReactorV2.GasLow(REGISTRY, 33.5 ether, 34 ether);
+        fireStop(ALICE);
+        assertEq(pool.calls(), 0, "nothing is sent on an unfunded callback");
+        (address p,,) = reactor.markets(REGISTRY);
+        assertEq(p, address(0), "the market is no longer watched");
+        assertEq(reactor.activeMarkets(), 0);
+        assertEq(pc.unsubscribed(), 101, "its subscription is dropped");
+        // later stops are ignored, the deposit is whole and comes back
+        fireStop(ALICE);
+        assertEq(pool.calls(), 0);
+        uint256 before = ALICE.balance;
+        vm.prank(ALICE);
+        reactor.unregister();
+        assertEq(ALICE.balance, before + 1 ether);
+    }
+
+    function test_aStrangersStopAlsoTripsTheFloor() public {
+        vm.deal(address(reactor), 33.9 ether);
+        fireStop(BOB); // BOB never registered, but his stop costs gas too
+        assertEq(reactor.activeMarkets(), 0);
+    }
+
+    function test_watchNeedsTheFloor() public {
+        reactor.unwatch(REGISTRY);
+        vm.deal(address(reactor), 33.9 ether); // floor is 34 with Alice's deposit
+        vm.expectRevert(StopCheckReactorV2.LowBalance.selector);
+        reactor.watch(REGISTRY, address(pool), TICK, 5_000_000, 0);
+        vm.deal(address(reactor), 34 ether);
+        reactor.watch(REGISTRY, address(pool), TICK, 5_000_000, 0);
+        assertEq(reactor.activeMarkets(), 1);
     }
 
     function test_whenGasEatsIntoDepositsTheAdminGetsNothing() public {

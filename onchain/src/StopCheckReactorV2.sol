@@ -26,8 +26,12 @@ import {IMarginBank, IPerpPool} from "./StopCheckReactor.sol";
 ///
 /// Trust and cost, stated plainly. The chain charges callback gas to this contract's
 /// balance, including callbacks for stops of owners who never registered (they return at
-/// once, but they are not free); the admin's part of the balance is meant to cover that,
-/// and the per-attempt fee covers the closes. The admin also pairs each stop registry with
+/// once, but they are not free). The admin's part of the balance pays for that, and the
+/// per-attempt fee covers the closes. Trader deposits sit in the same balance, so the
+/// contract guards them itself: every stop callback first checks that the balance is at
+/// least gasFloor() (all deposits, the 32 SOMI/STT reserve and GAS_BUFFER). If it is not,
+/// the contract stops watching that market on its own and emits GasLow, so stops nobody
+/// pays for can never eat into deposits; the admin tops up and calls watch() again. The admin also pairs each stop registry with
 /// its pool in watch(); a trader's grant is per pool, so a wrong pairing can only act on a
 /// pool the trader granted, and only to reduce.
 contract StopCheckReactorV2 is SomniaEventHandler {
@@ -53,6 +57,10 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     uint256 public constant AFTER_SEND_GAS = 700_000;
     /// Gas for the loop and bookkeeping of one retry callback, on top of the jobs.
     uint256 public constant SLOT_OVERHEAD_GAS = 300_000;
+    /// Kept above deposits and the subscription reserve to pay for callbacks already on
+    /// their way when the floor is reached. Somnia gas is cheap; 1 SOMI/STT covers
+    /// thousands of early-return callbacks.
+    uint256 public constant GAS_BUFFER = 1 ether;
 
     uint8 public constant DROP_NEW_TRADE = 1;
     uint8 public constant DROP_UNREGISTERED = 2;
@@ -133,6 +141,7 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     event GapDropped(address indexed account, address indexed pool, uint8 why);
     event GaveUp(address indexed account, address indexed pool, uint256 stillOpen);
     event Unfunded(address indexed account, address indexed pool);
+    event GasLow(address indexed registry, uint256 balance, uint256 floor);
 
     error NotAdmin();
     error NotSelf();
@@ -144,6 +153,7 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     error TooMuch();
     error TransferFailed();
     error LowGas();
+    error LowBalance();
 
     modifier onlyAdmin() {
         if (msg.sender != admin) revert NotAdmin();
@@ -222,6 +232,7 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         returns (uint256 subscriptionId)
     {
         if (markets[registry].pool != address(0)) revert AlreadyWatching();
+        if (address(this).balance < gasFloor()) revert LowBalance();
         if (pool == address(0) || tickSize == 0 || gasLimit < minAttemptGas + AFTER_SEND_GAS + SLOT_OVERHEAD_GAS) {
             revert BadConfig();
         }
@@ -246,18 +257,28 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     function unwatch(address registry) external onlyAdmin {
         Market memory m = markets[registry];
         if (m.pool == address(0)) revert NotWatching();
+        _forget(registry, m);
+        SomniaExtensions.unsubscribe(m.subscriptionId);
+    }
+
+    function _forget(address registry, Market memory m) internal {
         delete markets[registry];
         watchedPool[m.pool] = false; // booked retries on this pool are dropped when they come due
         activeMarkets -= 1;
-        SomniaExtensions.unsubscribe(m.subscriptionId);
         emit Unwatched(registry, m.subscriptionId);
     }
 
+    /// @notice The least the balance must hold while a market is watched: every trader
+    /// deposit, the 32 SOMI/STT a subscription owner must keep, and GAS_BUFFER.
+    function gasFloor() public view returns (uint256) {
+        return totalDeposits + SomniaExtensions.SUBSCRIPTION_OWNER_MINIMUM_BALANCE + GAS_BUFFER;
+    }
+
     /// @notice The admin can take only what is not a trader deposit. While any market is
-    /// watched, the 32 SOMI/STT a subscription owner must hold stay too, or retries could
-    /// not be booked.
+    /// watched, gasFloor() stays: the 32 SOMI/STT a subscription owner must hold and the
+    /// gas buffer, or the markets would stop on the next stop event.
     function withdraw(uint256 amount) external onlyAdmin {
-        uint256 reserved = totalDeposits + (activeMarkets > 0 ? SomniaExtensions.SUBSCRIPTION_OWNER_MINIMUM_BALANCE : 0);
+        uint256 reserved = activeMarkets > 0 ? gasFloor() : totalDeposits;
         uint256 bal = address(this).balance;
         if (bal < reserved || amount > bal - reserved) revert TooMuch();
         (bool ok,) = admin.call{value: amount}("");
@@ -289,6 +310,17 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         if (sig != LINKED_ORDER_CANCELLED || eventTopics.length < 4) return;
         Market memory m = markets[emitter];
         if (m.pool == address(0)) return;
+        // The admin's part of the balance is spent: stop watching this market before its
+        // stops, ours or anyone's, start costing trader deposits. Checked before the owner,
+        // because stops of strangers cost gas too.
+        uint256 floor = gasFloor();
+        if (address(this).balance < floor) {
+            _forget(emitter, m);
+            (bool ok,) = PRECOMPILE.call(abi.encodeWithSignature("unsubscribe(uint256)", m.subscriptionId));
+            ok;
+            emit GasLow(emitter, address(this).balance, floor);
+            return;
+        }
         address owner = address(uint160(uint256(eventTopics[3])));
         if (!traders[owner].active) return;
         // Starved delivery (a low gas limit, or someone else's subscription aimed here):
