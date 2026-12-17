@@ -27,9 +27,9 @@ const SYMBOL = "LINK-PERP";
 const FEE_PER_ATTEMPT = parseEther("0.05");
 const RETRY_DELAY_MS = 15_000n;
 // One attempt: the first contract used 910,631 gas for a whole close; V2 adds a second
-// position read and a Schedule booking, so 1.5M per attempt plus 0.4M kept back after the order, and a full slot of four.
+// position read and a Schedule booking, so 1.5M per attempt plus 0.7M kept back after the order, and a full slot of four.
 const MIN_ATTEMPT_GAS = 1_500_000n;
-const RETRY_GAS = 9_000_000n; // >= 4 * (1.5M + 0.4M) + 0.3M, checked by the constructor
+const RETRY_GAS = 12_000_000n; // >= 4 * (1.5M + 2 * 0.7M) + 0.3M, checked by the constructor
 const STOP_GAS = 5_000_000n;
 const FUNDING = parseEther("33");
 const DEPOSIT = parseEther("1");

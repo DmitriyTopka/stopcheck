@@ -156,9 +156,9 @@ contract StopCheckReactorV2Test is Test {
         pc = Precompile2(PRECOMPILE);
         bank = new Bank2();
         pool = new FillPool(bank);
-        reactor = new StopCheckReactorV2(address(bank), FEE, DELAY, 5_000_000, MIN_GAS);
+        reactor = new StopCheckReactorV2(address(bank), FEE, DELAY, 9_000_000, MIN_GAS);
         vm.deal(address(reactor), 33 ether);
-        reactor.watch(REGISTRY, address(pool), TICK, 5_000_000, 0);
+        reactor.watch(REGISTRY, address(pool), TICK, 5_000_000, 0); // >= MIN_GAS + 0.7M + 0.3M
         vm.deal(ALICE, 10 ether);
         vm.deal(BOB, 10 ether);
         vm.prank(ALICE);
@@ -346,7 +346,7 @@ contract StopCheckReactorV2Test is Test {
         assertEq(pc.subscribeCount(), 2, "a Schedule subscription was booked");
         assertEq(pc.lastTopic1(), bytes32(d));
         assertEq(pc.lastEmitter(), PRECOMPILE);
-        assertEq(pc.lastGasLimit(), 5_000_000);
+        assertEq(pc.lastGasLimit(), 9_000_000);
 
         pool.setFill(10_000);
         vm.warp(block.timestamp + 15);
@@ -566,6 +566,32 @@ contract StopCheckReactorV2Test is Test {
         assertEq(bobLeft, 0, "Bob closed");
     }
 
+    function test_aRetryJobThatRevertsIsBookedAgain() public {
+        bank.set(ALICE, address(pool), 2e18);
+        pool.setFill(5_000);
+        uint256 d = due();
+        fireStop(ALICE);
+        vm.warp(block.timestamp + 15);
+        uint256 d2 = due();
+        // Alice's job call fails as a whole this time
+        vm.mockCallRevert(
+            address(reactor),
+            abi.encodeWithSelector(StopCheckReactorV2.runJob.selector, ALICE, address(pool), d),
+            "boom"
+        );
+        fireSchedule(d);
+        vm.clearMockedCalls();
+        (,, uint8 attempts, uint64 dueMs,) = reactor.pending(ALICE, address(pool));
+        assertEq(dueMs, d2, "booked again, not lost");
+        assertEq(attempts, 2, "and counted as an attempt");
+        pool.setFill(10_000);
+        vm.warp(block.timestamp + 15);
+        fireSchedule(d2);
+        assertEq(pool.calls(), 2);
+        (,, int256 left) = _size(ALICE);
+        assertEq(left, 0);
+    }
+
     function test_aZeroSellLimitIsNeverSent() public {
         // mark below one tick: 0.0005 with a 0.001 tick rounds the sell limit down to 0
         vm.store(address(pool), bytes32(uint256(1)), bytes32(uint256(0.0005e18)));
@@ -644,10 +670,10 @@ contract StopCheckReactorV2Test is Test {
         new StopCheckReactorV2(address(bank), FEE, DELAY, 0, MIN_GAS);
         // four retries of MIN_GAS each must fit in one retry callback
         vm.expectRevert(StopCheckReactorV2.BadConfig.selector);
-        new StopCheckReactorV2(address(bank), FEE, DELAY, uint64(4 * (MIN_GAS + 400_000) + 300_000 - 1), MIN_GAS);
+        new StopCheckReactorV2(address(bank), FEE, DELAY, uint64(4 * (MIN_GAS + 1_400_000) + 300_000 - 1), MIN_GAS);
         // a stop subscription with less gas than one attempt is refused
         vm.expectRevert(StopCheckReactorV2.BadConfig.selector);
-        reactor.watch(address(0x2), address(pool), TICK, uint64(MIN_GAS + 700_000 - 1), 0);
+        reactor.watch(address(0x2), address(pool), TICK, uint64(MIN_GAS + 1_000_000 - 1), 0);
     }
 
     function testFuzz_neverMoreThanThePositionAndAlwaysOpposite(int128 size, uint96 mark, uint16 fill) public {

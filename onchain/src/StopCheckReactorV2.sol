@@ -46,9 +46,11 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     uint8 public constant MAX_ATTEMPTS = 3;
     /// Retries booked for the same millisecond; more move to the next one, so one callback stays bounded.
     uint256 public constant MAX_JOBS_PER_SLOT = 4;
-    /// Gas kept back from the order for the second read and the Schedule booking (a
-    /// subscription costs about 210k). The order gets everything else, never this.
-    uint256 public constant AFTER_SEND_GAS = 400_000;
+    /// Gas kept back from the order for the second read and the Schedule booking. Worst
+    /// case: the precompile's subscribe (about 210k by its own docs), five fresh storage
+    /// slots for the job and the pending retry (about 110k), the read, the event and the
+    /// self-call, about 360k; 700k leaves room for gas prices of storage to change.
+    uint256 public constant AFTER_SEND_GAS = 700_000;
     /// Gas for the loop and bookkeeping of one retry callback, on top of the jobs.
     uint256 public constant SLOT_OVERHEAD_GAS = 300_000;
 
@@ -160,7 +162,7 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         if (retryGasLimit_ > SomniaExtensions.MAXIMUM_HANDLER_GAS_LIMIT) revert BadConfig();
         // A full slot of retries has to fit in one callback.
         if (minAttemptGas_ == 0) revert BadConfig();
-        if (retryGasLimit_ < (minAttemptGas_ + AFTER_SEND_GAS) * MAX_JOBS_PER_SLOT + SLOT_OVERHEAD_GAS) revert BadConfig();
+        if (retryGasLimit_ < _slotGas(minAttemptGas_) * MAX_JOBS_PER_SLOT + SLOT_OVERHEAD_GAS) revert BadConfig();
         minAttemptGas = minAttemptGas_;
         admin = msg.sender;
         marginBank = IMarginBank(marginBank_);
@@ -307,7 +309,7 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         // Not enough gas for the whole slot: revert before any order goes out, so every job
         // stays booked and a properly funded delivery of the same Schedule can run them.
         uint256 perJob = minAttemptGas + AFTER_SEND_GAS;
-        if (gasleft() < list.length * perJob + SLOT_OVERHEAD_GAS / 2) revert LowGas();
+        if (gasleft() < list.length * _slotGas(minAttemptGas) + SLOT_OVERHEAD_GAS / 2) revert LowGas();
         delete jobs[dueMs];
         uint256 sub = scheduleSubscription[dueMs];
         if (sub != 0) {
@@ -322,8 +324,29 @@ contract StopCheckReactorV2 is SomniaEventHandler {
             try this.runJob{gas: perJob}(list[i].account, list[i].pool, dueMs) {}
             catch (bytes memory reason) {
                 emit CloseFailed(list[i].account, list[i].pool, 0, reason);
+                _rebook(list[i].account, list[i].pool, dueMs);
             }
         }
+    }
+
+    /// A job whose call failed as a whole (its state rolled back, so its retry is still
+    /// recorded for this slot) is booked again for a later one. That counts as an attempt,
+    /// so a job that always fails stops after MAX_ATTEMPTS like any other.
+    function _rebook(address account, address pool, uint256 dueMs) internal {
+        Pending memory p = pending[account][pool];
+        if (p.dueMs != dueMs) return;
+        delete pending[account][pool];
+        if (p.attempts + 1 >= MAX_ATTEMPTS) {
+            emit GaveUp(account, pool, p.ceiling);
+            return;
+        }
+        _schedule(account, pool, p.attempts + 1, p.ceiling, p.isLong, p.lastUpdate);
+    }
+
+    /// Gas one job takes in a retry slot: the attempt, the follow-up kept back from the
+    /// order, and a rebook if the job's own call fails.
+    function _slotGas(uint256 minAttemptGas_) internal pure returns (uint256) {
+        return minAttemptGas_ + 2 * AFTER_SEND_GAS;
     }
 
     /// @notice One booked retry. External only so _runJobs can isolate it; only this
