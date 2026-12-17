@@ -46,6 +46,9 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     uint8 public constant MAX_ATTEMPTS = 3;
     /// Retries booked for the same millisecond; more move to the next one, so one callback stays bounded.
     uint256 public constant MAX_JOBS_PER_SLOT = 4;
+    /// Gas kept back after the order for the second read and the Schedule booking
+    /// (a subscription costs about 210k). With less, the callback reverts as a whole.
+    uint256 public constant AFTER_SEND_GAS = 400_000;
 
     uint8 public constant DROP_NEW_TRADE = 1;
     uint8 public constant DROP_UNREGISTERED = 2;
@@ -99,6 +102,10 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     mapping(uint256 dueMs => uint256) public scheduleSubscription;
     /// Sum of all trader deposits: the part of the balance that is not the admin's.
     uint256 public totalDeposits;
+    /// Stop events already handled, by (registry, cancelled order, triggered order). Anyone can
+    /// point an extra subscription of their own at this handler; a repeat must not reset
+    /// the attempts or charge the trader again.
+    mapping(bytes32 => bool) public handledStop;
     uint256 public closes;
 
     event Watching(address indexed registry, address indexed pool, uint256 subscriptionId);
@@ -277,6 +284,9 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         if (m.pool == address(0)) return;
         address owner = address(uint160(uint256(eventTopics[3])));
         if (!traders[owner].active) return;
+        bytes32 key = keccak256(abi.encode(emitter, eventTopics[1], eventTopics[2]));
+        if (handledStop[key]) return;
+        handledStop[key] = true;
 
         // A stop just fired: this starts over, an older retry on the pool is stale.
         delete pending[owner][m.pool];
@@ -346,6 +356,9 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         // Closing a long sells, closing a short buys. The quantity is the live size, so the
         // order can only reduce and never flip.
         _send(owner, pool, attempt, !isLong, qty, t.slippageBps);
+        // The order can eat most of the gas (63/64 goes to the pool). Without enough left to
+        // read again and book the retry, undo the whole callback rather than give up silently.
+        if (gasleft() < AFTER_SEND_GAS) revert LowGas();
 
         (bool ok2, int128 left, uint64 updatedAfter) = _read(owner, pool);
         if (!ok2 || left == 0) return;

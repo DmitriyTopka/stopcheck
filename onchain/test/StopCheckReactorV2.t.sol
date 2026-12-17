@@ -37,6 +37,7 @@ contract FillPool {
     uint256 public fillBps = 10_000;
     bool public reject;
     bool public markBroken;
+    uint256 public burn;
     uint256 public calls;
     address public lastOwner;
     bool public lastIsBid;
@@ -55,6 +56,10 @@ contract FillPool {
         reject = r;
     }
 
+    function setBurn(uint256 iterations) external {
+        burn = iterations;
+    }
+
     function setMarkBroken(bool r) external {
         markBroken = r;
     }
@@ -70,6 +75,9 @@ contract FillPool {
         returns (bool, uint128)
     {
         require(!reject, "operator not authorized");
+        for (uint256 i = 0; i < burn; i++) {
+            assembly { pop(keccak256(0, 32)) }
+        }
         calls += 1;
         lastOwner = owner;
         lastIsBid = isBid;
@@ -156,9 +164,16 @@ contract StopCheckReactorV2Test is Test {
         t[3] = bytes32(uint256(uint160(owner)));
     }
 
+    uint256 stopId = 11;
+
+    /// Every call is a new stop (fresh order ids), like the chain.
     function fireStop(address owner) internal {
+        bytes32[] memory t = stopTopics(owner);
+        stopId += 2;
+        t[1] = bytes32(stopId);
+        t[2] = bytes32(stopId + 1);
         vm.prank(PRECOMPILE);
-        reactor.onEvent(REGISTRY, stopTopics(owner), abi.encode(uint256(0.15 ether)));
+        reactor.onEvent(REGISTRY, t, abi.encode(uint256(0.15 ether)));
     }
 
     function fireSchedule(uint256 dueMs) internal {
@@ -471,6 +486,37 @@ contract StopCheckReactorV2Test is Test {
         assertEq(pool.calls(), 0);
         (,, uint256 dep) = reactor.traders(ALICE);
         assertEq(dep, 1 ether, "no fee without an attempt");
+    }
+
+    function test_theSameStopEventTwiceIsHandledOnce() public {
+        bank.set(ALICE, address(pool), 2e18);
+        pool.setFill(5_000);
+        bytes32[] memory t = stopTopics(ALICE);
+        vm.prank(PRECOMPILE);
+        reactor.onEvent(REGISTRY, t, "");
+        // a second subscription someone else pointed at this handler delivers it again
+        vm.prank(PRECOMPILE);
+        reactor.onEvent(REGISTRY, t, "");
+        assertEq(pool.calls(), 1);
+        (,, uint256 dep) = reactor.traders(ALICE);
+        assertEq(dep, 1 ether - FEE, "charged once");
+        (,, uint8 attempts,,) = reactor.pending(ALICE, address(pool));
+        assertEq(attempts, 1, "the retry count was not reset");
+    }
+
+    function test_anOrderThatEatsTheGasRevertsTheCallback() public {
+        bank.set(ALICE, address(pool), 2e18);
+        pool.setFill(5_000);
+        pool.setBurn(1_000_000); // far more than the callback has
+        bytes32[] memory t = stopTopics(ALICE);
+        vm.prank(PRECOMPILE);
+        (bool ok,) = address(reactor).call{gas: 2_000_000}(
+            abi.encodeWithSignature("onEvent(address,bytes32[],bytes)", REGISTRY, t, bytes(""))
+        );
+        assertFalse(ok, "no silent give-up: the whole callback reverts");
+        (,, uint256 dep) = reactor.traders(ALICE);
+        assertEq(dep, 1 ether);
+        assertFalse(reactor.handledStop(keccak256(abi.encode(REGISTRY, t[1], t[2]))));
     }
 
     function test_aZeroSellLimitIsNeverSent() public {
