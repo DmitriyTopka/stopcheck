@@ -56,8 +56,20 @@ contract FillPool {
         reject = r;
     }
 
+    function _burn(uint256 n) internal pure {
+        for (uint256 i = 0; i < n; i++) {
+            assembly { pop(keccak256(0, 32)) }
+        }
+    }
+
     function setBurn(uint256 iterations) external {
         burn = iterations;
+    }
+
+    mapping(address => uint256) public burnFor;
+
+    function setBurnFor(address owner, uint256 iterations) external {
+        burnFor[owner] = iterations;
     }
 
     function setMarkBroken(bool r) external {
@@ -75,9 +87,7 @@ contract FillPool {
         returns (bool, uint128)
     {
         require(!reject, "operator not authorized");
-        for (uint256 i = 0; i < burn; i++) {
-            assembly { pop(keccak256(0, 32)) }
-        }
+        _burn(burn + burnFor[owner]);
         calls += 1;
         lastOwner = owner;
         lastIsBid = isBid;
@@ -146,7 +156,7 @@ contract StopCheckReactorV2Test is Test {
         pc = Precompile2(PRECOMPILE);
         bank = new Bank2();
         pool = new FillPool(bank);
-        reactor = new StopCheckReactorV2(address(bank), FEE, DELAY, 3_000_000, MIN_GAS);
+        reactor = new StopCheckReactorV2(address(bank), FEE, DELAY, 5_000_000, MIN_GAS);
         vm.deal(address(reactor), 33 ether);
         reactor.watch(REGISTRY, address(pool), TICK, 5_000_000, 0);
         vm.deal(ALICE, 10 ether);
@@ -336,7 +346,7 @@ contract StopCheckReactorV2Test is Test {
         assertEq(pc.subscribeCount(), 2, "a Schedule subscription was booked");
         assertEq(pc.lastTopic1(), bytes32(d));
         assertEq(pc.lastEmitter(), PRECOMPILE);
-        assertEq(pc.lastGasLimit(), 3_000_000);
+        assertEq(pc.lastGasLimit(), 5_000_000);
 
         pool.setFill(10_000);
         vm.warp(block.timestamp + 15);
@@ -504,19 +514,56 @@ contract StopCheckReactorV2Test is Test {
         assertEq(attempts, 1, "the retry count was not reset");
     }
 
-    function test_anOrderThatEatsTheGasRevertsTheCallback() public {
+    function test_anOrderThatEatsTheGasStillLeavesTheRetry() public {
         bank.set(ALICE, address(pool), 2e18);
-        pool.setFill(5_000);
-        pool.setBurn(1_000_000); // far more than the callback has
+        pool.setBurn(1_000_000); // the pool burns every bit of gas it gets
+        uint256 d = due();
         bytes32[] memory t = stopTopics(ALICE);
         vm.prank(PRECOMPILE);
         (bool ok,) = address(reactor).call{gas: 2_000_000}(
             abi.encodeWithSignature("onEvent(address,bytes32[],bytes)", REGISTRY, t, bytes(""))
         );
-        assertFalse(ok, "no silent give-up: the whole callback reverts");
-        (,, uint256 dep) = reactor.traders(ALICE);
-        assertEq(dep, 1 ether);
+        assertTrue(ok, "the callback never reverts after an order was tried");
+        (,,, uint64 dueMs,) = reactor.pending(ALICE, address(pool));
+        assertEq(dueMs, d, "the order was capped, so the retry could still be booked");
+        pool.setBurn(0);
+        vm.warp(block.timestamp + 15);
+        fireSchedule(d);
+        assertEq(pool.calls(), 1);
+        assertEq(pool.lastQty(), 2e18);
+    }
+
+    function test_aStarvedStopDeliveryDoesNotUseUpTheStop() public {
+        bank.set(ALICE, address(pool), 2e18);
+        bytes32[] memory t = stopTopics(ALICE);
+        vm.prank(PRECOMPILE);
+        (bool ok,) = address(reactor).call{gas: 500_000}(
+            abi.encodeWithSignature("onEvent(address,bytes32[],bytes)", REGISTRY, t, bytes(""))
+        );
+        assertFalse(ok);
         assertFalse(reactor.handledStop(keccak256(abi.encode(REGISTRY, t[1], t[2]))));
+        vm.prank(PRECOMPILE);
+        reactor.onEvent(REGISTRY, t, "");
+        assertEq(pool.calls(), 1, "the real delivery still closes");
+    }
+
+    function test_oneJobThatFailsDoesNotBlockTheOthers() public {
+        pool.setFill(5_000);
+        vm.prank(BOB);
+        reactor.register{value: 1 ether}(200);
+        bank.set(ALICE, address(pool), 2e18);
+        bank.set(BOB, address(pool), 2e18);
+        uint256 d = due();
+        fireStop(ALICE);
+        fireStop(BOB);
+        assertEq(reactor.jobsAt(d).length, 2);
+        // Alice's retry runs into a pool that burns all its gas; Bob's must still close.
+        pool.setFill(10_000);
+        vm.warp(block.timestamp + 15);
+        pool.setBurnFor(ALICE, 1_000_000);
+        fireSchedule(d);
+        (,, int256 bobLeft) = _sizeOf(BOB);
+        assertEq(bobLeft, 0, "Bob closed");
     }
 
     function test_aZeroSellLimitIsNeverSent() public {
@@ -597,14 +644,15 @@ contract StopCheckReactorV2Test is Test {
         new StopCheckReactorV2(address(bank), FEE, DELAY, 0, MIN_GAS);
         // four retries of MIN_GAS each must fit in one retry callback
         vm.expectRevert(StopCheckReactorV2.BadConfig.selector);
-        new StopCheckReactorV2(address(bank), FEE, DELAY, uint64(4 * MIN_GAS - 1), MIN_GAS);
+        new StopCheckReactorV2(address(bank), FEE, DELAY, uint64(4 * (MIN_GAS + 400_000) + 300_000 - 1), MIN_GAS);
         // a stop subscription with less gas than one attempt is refused
         vm.expectRevert(StopCheckReactorV2.BadConfig.selector);
-        reactor.watch(address(0x2), address(pool), TICK, uint64(MIN_GAS - 1), 0);
+        reactor.watch(address(0x2), address(pool), TICK, uint64(MIN_GAS + 700_000 - 1), 0);
     }
 
     function testFuzz_neverMoreThanThePositionAndAlwaysOpposite(int128 size, uint96 mark, uint16 fill) public {
-        vm.assume(size != 0 && size > -1e30 && size < 1e30 && mark > 1e15);
+        // below ~1.02 ticks the 2% sell limit rounds to 0 and is never sent (own test)
+        vm.assume(size != 0 && size > -1e30 && size < 1e30 && mark >= 2e15);
         fill = uint16(bound(fill, 0, 10_000));
         pool.setFill(fill);
         vm.store(address(pool), bytes32(uint256(1)), bytes32(uint256(mark))); // slot 1: mark
@@ -624,6 +672,10 @@ contract StopCheckReactorV2Test is Test {
             assertLe(pool.lastQty(), uint256(left < 0 ? -left : left));
             assertEq(pool.lastIsBid(), size < 0);
         }
+    }
+
+    function _sizeOf(address a) internal view returns (uint256, uint256, int256) {
+        return _size(a);
     }
 
     function _size(address a) internal view returns (uint256, uint256, int256) {

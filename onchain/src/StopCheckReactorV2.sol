@@ -46,9 +46,11 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     uint8 public constant MAX_ATTEMPTS = 3;
     /// Retries booked for the same millisecond; more move to the next one, so one callback stays bounded.
     uint256 public constant MAX_JOBS_PER_SLOT = 4;
-    /// Gas kept back after the order for the second read and the Schedule booking
-    /// (a subscription costs about 210k). With less, the callback reverts as a whole.
+    /// Gas kept back from the order for the second read and the Schedule booking (a
+    /// subscription costs about 210k). The order gets everything else, never this.
     uint256 public constant AFTER_SEND_GAS = 400_000;
+    /// Gas for the loop and bookkeeping of one retry callback, on top of the jobs.
+    uint256 public constant SLOT_OVERHEAD_GAS = 300_000;
 
     uint8 public constant DROP_NEW_TRADE = 1;
     uint8 public constant DROP_UNREGISTERED = 2;
@@ -157,7 +159,8 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         if (retryDelayMs_ < 2_000 || retryDelayMs_ > 600_000) revert BadConfig();
         if (retryGasLimit_ > SomniaExtensions.MAXIMUM_HANDLER_GAS_LIMIT) revert BadConfig();
         // A full slot of retries has to fit in one callback.
-        if (minAttemptGas_ == 0 || retryGasLimit_ < minAttemptGas_ * MAX_JOBS_PER_SLOT) revert BadConfig();
+        if (minAttemptGas_ == 0) revert BadConfig();
+        if (retryGasLimit_ < (minAttemptGas_ + AFTER_SEND_GAS) * MAX_JOBS_PER_SLOT + SLOT_OVERHEAD_GAS) revert BadConfig();
         minAttemptGas = minAttemptGas_;
         admin = msg.sender;
         marginBank = IMarginBank(marginBank_);
@@ -217,7 +220,9 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         returns (uint256 subscriptionId)
     {
         if (markets[registry].pool != address(0)) revert AlreadyWatching();
-        if (pool == address(0) || tickSize == 0 || gasLimit < minAttemptGas) revert BadConfig();
+        if (pool == address(0) || tickSize == 0 || gasLimit < minAttemptGas + AFTER_SEND_GAS + SLOT_OVERHEAD_GAS) {
+            revert BadConfig();
+        }
         SomniaExtensions.SubscriptionFilter memory filter = SomniaExtensions.SubscriptionFilter({
             eventTopics: [LINKED_ORDER_CANCELLED, bytes32(0), bytes32(0), bytes32(0)],
             origin: address(0),
@@ -284,6 +289,9 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         if (m.pool == address(0)) return;
         address owner = address(uint160(uint256(eventTopics[3])));
         if (!traders[owner].active) return;
+        // Starved delivery (a low gas limit, or someone else's subscription aimed here):
+        // revert before anything is sent or marked, so the stop is not used up.
+        if (gasleft() < minAttemptGas + AFTER_SEND_GAS) revert LowGas();
         bytes32 key = keccak256(abi.encode(emitter, eventTopics[1], eventTopics[2]));
         if (handledStop[key]) return;
         handledStop[key] = true;
@@ -296,6 +304,10 @@ contract StopCheckReactorV2 is SomniaEventHandler {
 
     function _runJobs(uint256 dueMs) internal {
         Job[] memory list = jobs[dueMs];
+        // Not enough gas for the whole slot: revert before any order goes out, so every job
+        // stays booked and a properly funded delivery of the same Schedule can run them.
+        uint256 perJob = minAttemptGas + AFTER_SEND_GAS;
+        if (gasleft() < list.length * perJob + SLOT_OVERHEAD_GAS / 2) revert LowGas();
         delete jobs[dueMs];
         uint256 sub = scheduleSubscription[dueMs];
         if (sub != 0) {
@@ -305,17 +317,27 @@ contract StopCheckReactorV2 is SomniaEventHandler {
             ok;
         }
         for (uint256 i = 0; i < list.length; i++) {
-            address account = list[i].account;
-            address pool = list[i].pool;
-            Pending memory p = pending[account][pool];
-            if (p.dueMs != dueMs) continue; // replaced by a newer stop or already handled
-            delete pending[account][pool];
-            if (!traders[account].active) {
-                emit GapDropped(account, pool, DROP_UNREGISTERED);
-                continue;
+            // Each job in its own call with its own gas: one that fails cannot undo or
+            // starve the others, which belong to other traders.
+            try this.runJob{gas: perJob}(list[i].account, list[i].pool, dueMs) {}
+            catch (bytes memory reason) {
+                emit CloseFailed(list[i].account, list[i].pool, 0, reason);
             }
-            _attempt(account, pool, p);
         }
+    }
+
+    /// @notice One booked retry. External only so _runJobs can isolate it; only this
+    /// contract may call it.
+    function runJob(address account, address pool, uint256 dueMs) external {
+        if (msg.sender != address(this)) revert NotSelf();
+        Pending memory p = pending[account][pool];
+        if (p.dueMs != dueMs) return; // replaced by a newer stop or already handled
+        delete pending[account][pool];
+        if (!traders[account].active) {
+            emit GapDropped(account, pool, DROP_UNREGISTERED);
+            return;
+        }
+        _attempt(account, pool, p);
     }
 
     /// One close attempt. `p.ceiling` is 0 on the first attempt (the stop just fired, close
@@ -323,7 +345,6 @@ contract StopCheckReactorV2 is SomniaEventHandler {
     /// same side, no bigger, and not touched since (lastUpdatedTimestampNs unchanged). Any
     /// change means the trader traded in between, and the retry leaves it alone.
     function _attempt(address owner, address pool, Pending memory p) internal {
-        if (gasleft() < minAttemptGas) revert LowGas();
         uint8 attempt = p.attempts + 1;
         if (!watchedPool[pool]) {
             emit GapDropped(owner, pool, DROP_UNWATCHED);
@@ -356,9 +377,6 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         // Closing a long sells, closing a short buys. The quantity is the live size, so the
         // order can only reduce and never flip.
         _send(owner, pool, attempt, !isLong, qty, t.slippageBps);
-        // The order can eat most of the gas (63/64 goes to the pool). Without enough left to
-        // read again and book the retry, undo the whole callback rather than give up silently.
-        if (gasleft() < AFTER_SEND_GAS) revert LowGas();
 
         (bool ok2, int128 left, uint64 updatedAfter) = _read(owner, pool);
         if (!ok2 || left == 0) return;
@@ -387,21 +405,30 @@ contract StopCheckReactorV2 is SomniaEventHandler {
 
     /// Sends one reduce IOC. Never reverts: a failure is an event, and the caller retries.
     function _send(address owner, address pool, uint8 attempt, bool isBid, uint256 qty, uint256 slippageBps) internal {
-        try IPerpPool(pool).getMarkPrice() returns (uint256 mark) {
-            uint256 price = limitPrice(mark, tickOf[pool], isBid, slippageBps);
-            // A sell limit rounded down to 0 would accept any price: never send that.
-            if (price == 0) {
-                emit CloseFailed(owner, pool, attempt, "zero price");
-                return;
-            }
-            uint64 expire = uint64((block.timestamp + 300) * 1e9);
-            try IPerpPool(pool).placeOrderFor(owner, isBid, 0, price, qty, expire, ORDER_TYPE_IOC, 0, address(0), 0)
-            returns (bool success, uint128 orderId) {
-                if (success) closes += 1;
-                emit GapClosed(owner, pool, attempt, isBid, qty, price, success, orderId);
-            } catch (bytes memory reason) {
-                emit CloseFailed(owner, pool, attempt, reason);
-            }
+        // The pool calls get a cap, so AFTER_SEND_GAS is always left for the follow-up and
+        // nothing ever has to revert after an order went out.
+        uint256 price;
+        try IPerpPool(pool).getMarkPrice{gas: _cap()}() returns (uint256 mark) {
+            price = limitPrice(mark, tickOf[pool], isBid, slippageBps);
+        } catch (bytes memory reason) {
+            emit CloseFailed(owner, pool, attempt, reason);
+            return;
+        }
+        // A sell limit rounded down to 0 would accept any price: never send that.
+        if (price == 0) {
+            emit CloseFailed(owner, pool, attempt, "zero price");
+            return;
+        }
+        _place(owner, pool, attempt, isBid, qty, price);
+    }
+
+    function _place(address owner, address pool, uint8 attempt, bool isBid, uint256 qty, uint256 price) internal {
+        uint64 expire = uint64((block.timestamp + 300) * 1e9);
+        try IPerpPool(pool).placeOrderFor{gas: _cap()}(
+            owner, isBid, 0, price, qty, expire, ORDER_TYPE_IOC, 0, address(0), 0
+        ) returns (bool success, uint128 orderId) {
+            if (success) closes += 1;
+            emit GapClosed(owner, pool, attempt, isBid, qty, price, success, orderId);
         } catch (bytes memory reason) {
             emit CloseFailed(owner, pool, attempt, reason);
         }
@@ -439,6 +466,11 @@ contract StopCheckReactorV2 is SomniaEventHandler {
 
     function jobsAt(uint256 dueMs) external view returns (Job[] memory) {
         return jobs[dueMs];
+    }
+
+    function _cap() internal view returns (uint256) {
+        uint256 g = gasleft();
+        return g > AFTER_SEND_GAS ? g - AFTER_SEND_GAS : 0;
     }
 
     function _abs(int128 v) internal pure returns (uint256) {
