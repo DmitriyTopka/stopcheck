@@ -315,9 +315,11 @@ contract StopCheckReactorV2 is SomniaEventHandler {
         // because stops of strangers cost gas too.
         uint256 floor = gasFloor();
         if (address(this).balance < floor) {
-            _forget(emitter, m);
+            // Forget the market only once its subscription is really gone. If the chain
+            // refuses, the market stays recorded (so unwatch() still works and the reserve
+            // stays counted), nothing is sent, and the next stop tries again.
             (bool ok,) = PRECOMPILE.call(abi.encodeWithSignature("unsubscribe(uint256)", m.subscriptionId));
-            ok;
+            if (ok) _forget(emitter, m);
             emit GasLow(emitter, address(this).balance, floor);
             return;
         }

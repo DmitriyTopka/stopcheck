@@ -128,7 +128,14 @@ contract Precompile2 {
         return 100 + next;
     }
 
+    bool public failUnsubscribe;
+
+    function setFailUnsubscribe(bool f) external {
+        failUnsubscribe = f;
+    }
+
     function unsubscribe(uint256 id) external {
+        require(!failUnsubscribe, "unsubscribe off");
         unsubscribed = id;
     }
 }
@@ -300,6 +307,23 @@ contract StopCheckReactorV2Test is Test {
         vm.deal(address(reactor), 33.9 ether);
         fireStop(BOB); // BOB never registered, but his stop costs gas too
         assertEq(reactor.activeMarkets(), 0);
+    }
+
+    function test_ifTheUnsubscribeFailsTheMarketStaysRecorded() public {
+        bank.set(ALICE, address(pool), 2e18);
+        vm.deal(address(reactor), 33.5 ether);
+        pc.setFailUnsubscribe(true);
+        fireStop(ALICE);
+        assertEq(pool.calls(), 0, "still nothing is sent");
+        (address p,,) = reactor.markets(REGISTRY);
+        assertEq(p, address(pool), "the market is kept while its subscription lives");
+        assertEq(reactor.activeMarkets(), 1);
+        // the next stop tries again and, once the chain allows it, drops the market
+        pc.setFailUnsubscribe(false);
+        fireStop(ALICE);
+        assertEq(reactor.activeMarkets(), 0);
+        assertEq(pc.unsubscribed(), 101);
+        assertEq(pool.calls(), 0);
     }
 
     function test_watchNeedsTheFloor() public {
