@@ -1018,5 +1018,25 @@
     "accountsWithSttToClaim": 69,
     "stopsCreated7d": 1,
     "fixedSizeStops7d": 1
+  },
+  {
+    "time": "2026-12-23T13:58:47Z",
+    "block": 83746269,
+    "pendingStops": 511,
+    "accountsWithPendingStops": 255,
+    "accountsScanned": 255,
+    "readFailures": 0,
+    "accountsWithPosition": 82,
+    "partlyCovered": 3,
+    "uncoveredNotionalUsd": 1982.15,
+    "noStopLoss": 62,
+    "orphanAccounts": 197,
+    "orphanStops": 410,
+    "waitingStops": 2,
+    "sttHeldByStops": 76.65,
+    "sttToClaim": 9.9,
+    "accountsWithSttToClaim": 69,
+    "stopsCreated7d": 7,
+    "fixedSizeStops7d": 7
   }
 ]
