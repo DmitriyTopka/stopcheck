@@ -1,7 +1,7 @@
 {
-  "time": "2026-12-24T14:01:46Z",
-  "block": 84610711,
-  "pendingStops": 514,
+  "time": "2026-12-25T13:59:21Z",
+  "block": 85472205,
+  "pendingStops": 512,
   "accountsWithPendingStops": 256,
   "accountsScanned": 256,
   "readFailures": 0,
@@ -12,9 +12,9 @@
   "orphanAccounts": 197,
   "orphanStops": 410,
   "waitingStops": 2,
-  "sttHeldByStops": 77.1,
-  "sttToClaim": 9.9,
-  "accountsWithSttToClaim": 69,
-  "stopsCreated7d": 10,
-  "fixedSizeStops7d": 9
+  "sttHeldByStops": 76.8,
+  "sttToClaim": 10.05,
+  "accountsWithSttToClaim": 70,
+  "stopsCreated7d": 7,
+  "fixedSizeStops7d": 6
 }
