@@ -1,25 +1,5 @@
 [
   {
-    "time": "2026-11-05T09:21:32Z",
-    "block": 42166220,
-    "pendingStops": 1101,
-    "accountsWithPendingStops": 453,
-    "accountsScanned": 453,
-    "readFailures": 0,
-    "accountsWithPosition": 309,
-    "partlyCovered": 12,
-    "uncoveredNotionalUsd": 41306.76,
-    "noStopLoss": 265,
-    "orphanAccounts": 180,
-    "orphanStops": 317,
-    "waitingStops": 1,
-    "sttHeldByStops": 165.45,
-    "sttToClaim": 17.47,
-    "accountsWithSttToClaim": 73,
-    "stopsCreated7d": 738,
-    "fixedSizeStops7d": 713
-  },
-  {
     "time": "2026-11-05T09:25:32Z",
     "block": 42168622,
     "pendingStops": 1103,
@@ -1198,5 +1178,25 @@
     "accountsWithSttToClaim": 70,
     "stopsCreated7d": 2,
     "fixedSizeStops7d": 2
+  },
+  {
+    "time": "2027-01-01T15:05:39Z",
+    "block": 91551048,
+    "pendingStops": 508,
+    "accountsWithPendingStops": 255,
+    "accountsScanned": 255,
+    "readFailures": 0,
+    "accountsWithPosition": 83,
+    "partlyCovered": 3,
+    "uncoveredNotionalUsd": 1982.15,
+    "noStopLoss": 64,
+    "orphanAccounts": 196,
+    "orphanStops": 409,
+    "waitingStops": 2,
+    "sttHeldByStops": 76.2,
+    "sttToClaim": 10.05,
+    "accountsWithSttToClaim": 70,
+    "stopsCreated7d": 1,
+    "fixedSizeStops7d": 0
   }
 ]
